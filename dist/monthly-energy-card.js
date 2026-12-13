@@ -1,53 +1,55 @@
 /**
  * Monthly energy card: kWh per month of the current year, from Home Assistant's long-term
- * statistics of a cumulative energy sensor (such as a Zaptec charger's energy meter).
+ * statistics of a cumulative energy sensor (such as a Zaptec charger's energy meter), drawn with
+ * Home Assistant's own ECharts component (ha-chart-base) in the style of the Energy dashboard's
+ * "Electricity" and "Gas consumption" cards.
  *
  *   type: custom:monthly-energy-card
  *   entity: sensor.zaptec_go_2_energy_meter   # a sensor with state_class total_increasing
+ *   title: Laadpaal                           # optional, default "Energie per maand"
  *   offsets:                                  # optional: kWh missing from the statistics, per month
  *     "2026-04": 171.023
  */
 
 const MONTHS = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+const DEFAULT_TITLE = "Energie per maand";
 // Statistics are compiled hourly, so refreshing more often gains nothing.
 const REFRESH_MS = 10 * 60e3;
+// Bar colour: [css variable, fallback], the same as the Energy dashboard's electricity cards.
+const COLOR = ["--energy-grid-consumption-color", "#488fc2"];
 
+// Same layout as the Energy dashboard graph cards (hui-energy-usage-graph-card).
 const STYLE = `
-  :host {
-    --me-text: #1d1d1b;
-    --me-muted: #6b6b66;
-    --me-bar: #d0e8c8;
-    --me-bar-current: #3f6e3a;
+  ha-card { height: 100%; }
+  .card-header {
+    display: flex; justify-content: space-between; align-items: center; padding-bottom: 0; gap: 8px;
   }
-  :host([dark]) {
-    --me-text: var(--primary-text-color, #e8ece9);
-    --me-muted: var(--secondary-text-color, #a3aaa5);
-    --me-bar: rgba(160, 210, 150, 0.35);
-    --me-bar-current: #7fbf73;
+  .heading { display: flex; flex-direction: column; min-width: 0; }
+  .subtitle {
+    font-size: var(--ha-font-size-m, 14px); line-height: 1.4; color: var(--secondary-text-color);
   }
-  ha-card { padding: 28px 28px 24px; color: var(--me-text); }
-  .subtitle { font-size: 15px; color: var(--me-muted); }
-  .chart { display: flex; align-items: stretch; gap: 4px; height: 240px; margin-top: 24px; }
-  .month { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
-  .amount, .name {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px;
-    color: var(--me-muted); text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap;
+  .chip {
+    font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500);
+    padding: var(--ha-space-1, 4px) var(--ha-space-2, 8px);
+    border-radius: var(--ha-border-radius-md, 8px); border: 1px solid var(--divider-color);
+    white-space: nowrap; font-variant-numeric: tabular-nums;
   }
-  .amount { height: 18px; line-height: 18px; margin-bottom: 10px; }
-  .bar { height: calc((100% - 28px) * var(--f)); min-height: 4px; background: var(--me-bar); border-radius: 5px 5px 0 0; }
-  .current .bar { background: var(--me-bar-current); }
-  .names { display: flex; gap: 4px; margin-top: 12px; }
-  .name { flex: 1; min-width: 0; text-transform: uppercase; }
-  .empty { color: var(--me-muted); line-height: 1.5; }
-  @media (max-width: 480px) {
-    ha-card { padding: 20px; }
-    .chart { height: 180px; gap: 2px; }
-    .names { gap: 2px; }
-    .amount, .name { font-size: 11px; }
-    .amount { height: 14px; line-height: 14px; margin-bottom: 6px; }
-    .bar { height: calc((100% - 20px) * var(--f)); }
-  }
+  .content { padding: 0 16px 16px; }
+  .empty { padding: 16px 0 8px; color: var(--secondary-text-color); line-height: 1.5; }
 `;
+
+let chartLoader;
+
+/** ha-chart-base is lazy-loaded by HA; load it via a card that uses it if it isn't there yet. */
+function loadChart() {
+  if (customElements.get("ha-chart-base")) return Promise.resolve();
+  chartLoader ??= (async () => {
+    const helpers = await window.loadCardHelpers?.();
+    await helpers?.createCardElement({ type: "statistics-graph", entities: [] });
+    await customElements.whenDefined("ha-chart-base");
+  })();
+  return chartLoader;
+}
 
 class MonthlyEnergyCard extends HTMLElement {
   constructor() {
@@ -85,32 +87,40 @@ class MonthlyEnergyCard extends HTMLElement {
         throw new Error(`Ongeldige offset ${key}: gebruik "JJJJ-MM": kWh.`);
       }
     }
-    this._config = config;
+    this._config = { title: DEFAULT_TITLE, ...config };
     this._months = null;
     this._error = null;
     this._fetchedAt = 0;
-    if (this._hass) this._update();
+    if (this._hass) {
+      this._render();
+      this._update();
+    }
   }
 
   set hass(hass) {
     this._hass = hass;
+    if (this._chart) this._chart.hass = hass;
     this._update();
   }
 
+  connectedCallback() {
+    loadChart().then(() => this._render());
+  }
+
   getCardSize() {
-    return 6;
+    return 5;
   }
 
   getGridOptions() {
-    return { columns: 12, min_columns: 6, rows: "auto" };
+    return { columns: 12, min_columns: 6, rows: 5, min_rows: 4 };
   }
 
   _update() {
     if (!this._config) return;
+    // The bar colour comes from the theme: redraw when it switches between light and dark.
     const dark = Boolean(this._hass.themes?.darkMode);
     if (dark !== this._dark) {
       this._dark = dark;
-      this.toggleAttribute("dark", dark);
       this._render();
     }
     if (!this._fetching && Date.now() - this._fetchedAt > REFRESH_MS) this._fetch();
@@ -162,49 +172,154 @@ class MonthlyEnergyCard extends HTMLElement {
     }
   }
 
-  // --- rendering ----------------------------------------------------------
+  // --- formatting ---------------------------------------------------------
 
-  _kwh(value) {
-    return Math.round(value).toLocaleString("nl-NL");
+  // The card's texts are Dutch, so numbers and months are formatted in Dutch as well.
+  _kwh(value, decimals = 0) {
+    const text = value.toLocaleString("nl-NL", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    return `${text} kWh`;
   }
+
+  _monthName(index) {
+    return new Date(2000, index, 1).toLocaleDateString("nl-NL", { month: "long" });
+  }
+
+  /** A theme colour as #rrggbb, so an alpha suffix can be added like the Energy cards do. */
+  _color([variable, fallback]) {
+    const value = getComputedStyle(this).getPropertyValue(variable).trim() || fallback;
+    const ctx = (MonthlyEnergyCard._ctx ??= document.createElement("canvas").getContext("2d"));
+    ctx.fillStyle = fallback;
+    ctx.fillStyle = value;
+    return /^#[0-9a-f]{6}$/i.test(ctx.fillStyle) ? ctx.fillStyle : fallback;
+  }
+
+  // --- rendering ----------------------------------------------------------
 
   _render() {
     if (!this._config || !this._hass) return;
-    let body;
 
-    if (this._error) {
-      body = `<div class="empty">Statistieken konden niet worden geladen: ${this._error}</div>`;
-    } else if (this._months === null) {
-      body = `<div class="empty">Laden…</div>`;
-    } else if (!this._months.length) {
+    if (!this._card) {
+      this.shadowRoot.innerHTML = `
+        <style>${STYLE}</style>
+        <ha-card>
+          <div class="card-header">
+            <div class="heading"><span class="title"></span><span class="subtitle"></span></div>
+            <span class="chip" hidden></span>
+          </div>
+          <div class="content"></div>
+        </ha-card>`;
+      this._card = this.shadowRoot.querySelector("ha-card");
+    }
+    const root = this.shadowRoot;
+    const chip = root.querySelector(".chip");
+    const subtitle = root.querySelector(".subtitle");
+    const content = root.querySelector(".content");
+    root.querySelector(".title").textContent = this._config.title;
+
+    const months = this._months;
+    if (this._error || !months?.length) {
       const state = this._hass.states[this._config.entity];
-      body = `<div class="empty">${
-        state
-          ? `Geen statistieken voor ${this._config.entity} dit jaar. De sensor heeft state_class total_increasing nodig.`
-          : `Entiteit ${this._config.entity} niet gevonden.`
-      }</div>`;
-    } else {
-      const months = this._months;
-      const last = months.length - 1;
-      const top = Math.max(...months, 1);
-      const bars = months
-        .map(
-          (value, i) => `
-          <div class="month${i === last ? " current" : ""}" title="${MONTHS[i]}: ${value.toLocaleString("nl-NL", { maximumFractionDigits: 1 })} kWh">
-            <div class="amount">${this._kwh(value)}</div>
-            <div class="bar" style="--f:${(value / top).toFixed(3)}"></div>
-          </div>`
-        )
-        .join("");
-      const names = months.map((_, i) => `<div class="name">${MONTHS[i]}</div>`).join("");
-      const range = last === 0 ? MONTHS[0] : `${MONTHS[0]} t/m ${MONTHS[last]}`;
-      body = `
-        <div class="subtitle">${range} ${this._year}, in kWh</div>
-        <div class="chart">${bars}</div>
-        <div class="names">${names}</div>`;
+      chip.hidden = true;
+      subtitle.textContent = "";
+      this._chart = null;
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = this._error
+        ? `Statistieken konden niet worden geladen: ${this._error}`
+        : months === null
+          ? "Laden…"
+          : state
+            ? `Geen statistieken voor ${this._config.entity} dit jaar. De sensor heeft state_class total_increasing nodig.`
+            : `Entiteit ${this._config.entity} niet gevonden.`;
+      content.replaceChildren(empty);
+      return;
     }
 
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card>${body}</ha-card>`;
+    const last = months.length - 1;
+    const total = months.reduce((sum, value) => sum + value, 0);
+    subtitle.textContent = `${last === 0 ? MONTHS[0] : `${MONTHS[0]} t/m ${MONTHS[last]}`} ${this._year}`;
+    chip.hidden = false;
+    chip.textContent = this._kwh(total);
+    chip.title = `Totaal ${this._year}`;
+
+    if (!customElements.get("ha-chart-base")) return; // connectedCallback renders again once loaded.
+
+    if (!this._chart || !this._chart.isConnected) {
+      this._chart = document.createElement("ha-chart-base");
+      this._chart.setAttribute("chart-type", "bar");
+      content.replaceChildren(this._chart);
+    }
+    this._chart.hass = this._hass;
+    this._chart.data = this._series(months);
+    this._chart.options = this._options();
+  }
+
+  _series(months) {
+    const color = this._color(COLOR);
+    const last = months.length - 1;
+    return [
+      {
+        id: "energy",
+        type: "bar",
+        name: "Energie",
+        cursor: "default",
+        barMaxWidth: 50,
+        color: `${color}7F`,
+        itemStyle: { borderColor: color },
+        // Later months of the year stay empty; the current month is drawn solid.
+        data: MONTHS.map((_, i) =>
+          i <= last
+            ? { value: months[i], itemStyle: { borderRadius: [4, 4, 0, 0], ...(i === last ? { color } : {}) } }
+            : { value: null }
+        ),
+      },
+    ];
+  }
+
+  _options() {
+    return {
+      xAxis: {
+        type: "category",
+        data: MONTHS,
+        axisTick: { alignWithLabel: true },
+      },
+      yAxis: {
+        type: "value",
+        name: "kWh",
+        nameGap: 2,
+        nameTextStyle: { align: "left" },
+        splitLine: { show: true },
+        axisLabel: { formatter: (value) => value.toLocaleString("nl-NL") },
+      },
+      grid: { top: 15, bottom: 0, left: 1, right: 1, containLabel: true },
+      tooltip: {
+        trigger: "axis",
+        formatter: (params) => this._tooltip(params),
+      },
+    };
+  }
+
+  /**
+   * ha-chart-base renders the formatter's result with Lit, which escapes strings (HA's own cards
+   * return Lit templates), so the tooltip is returned as a DOM node.
+   */
+  _tooltip(params) {
+    const item = (Array.isArray(params) ? params : [params])[0];
+    const value = this._months?.[item?.dataIndex];
+    if (value === undefined) return "";
+    const el = (tag, text, style) => {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      if (style) node.style.cssText = style;
+      return node;
+    };
+    const marker = el("span", "", "display:inline-block;margin-right:4px;border-radius:10px;width:10px;height:10px;");
+    marker.style.backgroundColor = this._color(COLOR);
+    const line = el("div");
+    line.append(marker, el("b", this._kwh(value, 1)));
+    const root = el("div");
+    root.append(el("div", `${this._monthName(item.dataIndex)} ${this._year}`, "font-weight:500;margin-bottom:4px"), line);
+    return root;
   }
 }
 

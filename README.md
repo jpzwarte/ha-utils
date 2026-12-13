@@ -5,7 +5,9 @@ Small Home Assistant dashboard helpers.
 ## Monthly energy card
 
 Shows the kWh per month of the current year for any cumulative energy sensor, for example how
-much a Zaptec charger delivered. The current month is highlighted.
+much a Zaptec charger delivered. It is drawn with Home Assistant's own chart component, in the
+style of the Energy dashboard's *Electricity* and *Gas consumption* cards: the header shows the
+year's total, the current month is drawn solid, and hovering a bar shows that month's kWh.
 
 It reads Home Assistant's long-term statistics, so the sensor needs
 `state_class: total_increasing` (for Zaptec: the charger's *Energy meter* sensor). Months before
@@ -15,7 +17,8 @@ hour.
 ```yaml
 type: custom:monthly-energy-card
 entity: sensor.zaptec_go_2_energy_meter
-offsets:   # optional
+title: Laadpaal   # optional, default "Energie per maand"
+offsets:          # optional
   "2026-04": 171.023
 ```
 
